@@ -2,7 +2,7 @@
 // 計算レベルチェック 4日間（家庭学習専用）
 // 記録は端末の localStorage のみに保存する。
 const KEY = 'keisan-check-v1';
-const TARGET_MS = 10 * 60 * 1000; // 1ページ10分
+const TARGET_MS = 7.5 * 60 * 1000; // 本の目安は8問10分 → ①〜⑥の6問で7分30秒
 const app = document.getElementById('app');
 
 // ---------- 保存 ----------
@@ -33,7 +33,7 @@ const inText = (b, v) => {
 };
 
 // ---------- 採点 ----------
-const half = (t) => String(t || '').trim().replace(/[０-９．]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/。/g, '.');
+const half = (t) => String(t || '').trim().replace(/[０-９．]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/。/g, '.').replace(/[,，、]/g, '');
 const gcd = (a, b) => b ? gcd(b, a % b) : a;
 function judge(b, v) {
   if (b.t === 'sign') return v === b.a;
@@ -46,6 +46,18 @@ function judge(b, v) {
   const val = W + X / Y, want = b.a[0] + b.a[1] / b.a[2];
   return Math.abs(val - want) < 1e-9 && gcd(X, Y) === 1; // 約分まで求める
 }
+
+function why(item, vals) {
+  const empty = (b, v) => b.t === 'frac' ? !(v || []).some(x => x) : !v;
+  if (item.b.every((b, i) => empty(b, vals[i]))) return '空らん';
+  const unred = item.b.some((b, i) => {
+    if (b.t !== 'frac' || judge(b, vals[i])) return false;
+    const [w, x, y] = (vals[i] || []).map(half).map(Number);
+    return y > 0 && Math.abs(w + x / y - (b.a[0] + b.a[1] / b.a[2])) < 1e-9;
+  });
+  return unred ? '約分わすれ' : '答えちがい';
+}
+const isTheme = (p, no) => (p.th || [4, 5, 6]).includes(no);
 
 // ---------- タイマー（一時停止中は止まる） ----------
 const clock = { acc: 0, runAt: null };
@@ -65,7 +77,7 @@ function home() {
       <small>${d.pages.map(p => `第${p.kai}回 ${p.theme}`).join('<br>')}</small>${st}</button>`;
   }).join('');
   app.innerHTML = `<h1>🐧 計算レベルチェック</h1>
-    <p class="sub">予習シリーズ計算5年上・各回01ページの①〜⑥。1日3ページ、1ページ10分が目安です。</p>
+    <p class="sub">予習シリーズ計算5年上・各回01ページの①〜⑥。1日3ページ、1ページ7分30秒が目安です（本の「8問10分」を6問に合わせた時間）。</p>
     <div class="days">${cards}</div>
     <div class="card row spread"><div><b>おうちの人へ</b><br><span class="note">日ごとの結果とかかった時間をまとめて見られます。</span></div>
     <button class="btn sec" id="rev">振り返り・分析</button></div>`;
@@ -99,7 +111,7 @@ function beginPage(att) {
   att.pages = att.pages.filter(p => p.done);
   const p = DAYS[att.day - 1].pages[pi];
   app.innerHTML = `<h1>Day ${att.day}　${pi + 1}ページ目 / 3</h1>
-    <div class="card"><h2>第${p.kai}回「${p.theme}」</h2><p>6問・目標 <b>10分</b></p>
+    <div class="card"><h2>第${p.kai}回「${p.theme}」</h2><p>6問・目標 <b>7分30秒</b></p>
     ${p.note ? `<p class="note">${p.note}</p>` : ''}</div>
     <div class="row"><button class="btn" id="go">スタート（時間をはかります）</button><button class="btn sec" id="back">ホームへ</button></div>`;
   document.getElementById('back').onclick = home;
@@ -166,11 +178,13 @@ function collect(item) {
   });
 }
 function next() {
+  if (!clock.runAt || now() - cur.itemStart < 700) return; // 一時停止中・二度押しは無視
   const { att, pi, ii } = cur;
   const p = DAYS[att.day - 1].pages[pi], item = p.items[ii];
   const vals = collect(item), t = now();
   const page = att.pages[att.pages.length - 1];
   page.items.push({ no: ii + 1, ms: t - cur.itemStart, input: vals, correct: item.b.every((b, i) => judge(b, vals[i])) });
+  const last = page.items[page.items.length - 1]; if (!last.correct) last.why = why(item, vals);
   if (ii < 5) { cur.ii++; save(); question(); return; }
   page.ms = t - cur.pageStart; page.done = true;
   stop(); clearInterval(tick);
@@ -178,11 +192,14 @@ function next() {
   save(); pageBreak(att, page);
 }
 function pause() {
+  if (!clock.runAt || document.querySelector('.pause')) return;
   stop();
+  if (document.activeElement) document.activeElement.blur();
+  app.style.visibility = 'hidden'; // 止めている間は問題を見せない
   const ov = document.createElement('div'); ov.className = 'pause';
   ov.innerHTML = '<div>⏸ 一時停止中</div><button class="btn">再開する</button>';
   document.body.appendChild(ov);
-  ov.querySelector('button').onclick = () => { ov.remove(); run(); };
+  ov.querySelector('button').onclick = () => { ov.remove(); app.style.visibility = ''; run(); const f = app.querySelector('.q input'); if (f) f.focus(); };
 }
 function updTimer() {
   if (!cur) return;
@@ -196,7 +213,7 @@ function updTimer() {
 // ---------- ページの区切り（答えはDayの最後にまとめて見る） ----------
 function pageBreak(att, page) {
   app.innerHTML = `<h1>${att.pages.length}ページ目おわり！</h1>
-    <div class="card"><p>かかった時間 <span class="big">${fmt(page.ms)}</span>（目安 10:00）</p>
+    <div class="card"><p>かかった時間 <span class="big">${fmt(page.ms)}</span>（目安 7:30）</p>
     <p class="note">答え合わせは今日の3ページが終わってからまとめてやります。少し休んでから次へ進もう。</p></div>
     <div class="row"><button class="btn" id="go">次のページへ</button><button class="btn sec" id="home">ホームへ（あとで続きから）</button></div>`;
   document.getElementById('go').onclick = () => beginPage(att);
@@ -204,6 +221,11 @@ function pageBreak(att, page) {
 }
 
 // ---------- 画面: Day の結果 ----------
+function split(p, pg) { // [復習の正解, テーマの正解, 復習の問題数, テーマの問題数]
+  const r = [0, 0, 0, 0];
+  pg.items.forEach(it => { const t = isTheme(p, it.no) ? 1 : 0; r[t + 2]++; if (it.correct) r[t]++; });
+  return r;
+}
 function pageTable(att) {
   const d = DAYS[att.day - 1];
   return att.pages.map((pg, pi) => {
@@ -211,13 +233,13 @@ function pageTable(att) {
     const rows = pg.items.map((it, k) => {
       const item = p.items[k];
       return `<tr><td>${'①②③④⑤⑥'[k]}</td><td>${qView(item)}</td>
-        <td class="${it.correct ? 'ok' : 'ng'}">${it.correct ? '○' : '×'}</td>
+        <td class="${it.correct ? 'ok' : 'ng'}">${it.correct ? '○' : '×'}${it.why ? `<br><small>${it.why}</small>` : ''}</td>
         <td>${esc(item.b.map((b, i) => inText(b, it.input[i])).join('／'))}</td>
         <td>${item.b.map(ansText).join('／')}</td>
         <td><span class="tbar ${it.ms > 100000 ? 'slow' : ''}" style="width:${Math.min(120, it.ms / 1500)}px"></span> ${sec(it.ms)}</td></tr>`;
     }).join('');
     return `<div class="card"><div class="row spread"><h2>第${p.kai}回「${p.theme}」</h2>
-      <span><b class="${sc === 6 ? 'ok' : ''}">${sc} / 6問</b>　<span class="pill ${pg.ms > TARGET_MS ? 'ng' : ''}">${fmt(pg.ms)}</span></span></div>
+      <span class="note">復習 ${split(p, pg)[0]}/${split(p, pg)[2]}・新テーマ ${split(p, pg)[1]}/${split(p, pg)[3]}</span>　<span><b class="${sc === 6 ? 'ok' : ''}">${sc} / 6問</b>　<span class="pill ${pg.ms > TARGET_MS ? 'ng' : ''}">${fmt(pg.ms)}</span></span></div>
       <table class="res"><tr><th></th><th>問題</th><th></th><th>答えたもの</th><th>正しい答え</th><th>時間</th></tr>${rows}</table></div>`;
   }).join('');
 }
@@ -235,18 +257,18 @@ function dayResult(att) {
 
 // ---------- 画面: 振り返り（保護者用） ----------
 function analysisText() {
-  const L = ['# 計算レベルチェック 記録（予習シリーズ計算5年上・各回01ページ①〜⑥、目安1ページ10分）', ''];
+  const L = ['# 計算レベルチェック 記録（予習シリーズ計算5年上・各回01ページ①〜⑥、目安1ページ7分30秒＝本の8問10分を6問に換算）', ''];
   DAYS.forEach(d => {
-    const all = attemptsOf(d.day).filter(a => a.finishedAt);
+    const all = attemptsOf(d.day).filter(a => a.finishedAt || a.pages.some(p => p.done));
     if (!all.length) { L.push(`## Day ${d.day}: 未実施`, ''); return; }
     all.forEach((att, n) => {
-      L.push(`## Day ${d.day}（${n + 1}回目, ${att.startedAt.slice(0, 16).replace('T', ' ')}開始）`);
-      att.pages.forEach((pg, pi) => {
-        const p = d.pages[pi];
-        L.push(`### 第${p.kai}回 ${p.theme}: ${pg.items.filter(i => i.correct).length}/6問, ${fmt(pg.ms)}`);
+      L.push(`## Day ${d.day}（${n + 1}回目, ${new Date(att.startedAt).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' })}開始${att.finishedAt ? '' : '・途中まで'}）`);
+      att.pages.filter(pg => pg.done).forEach((pg, pi) => {
+        const p = d.pages[pi], sp = split(p, pg);
+        L.push(`### 第${p.kai}回 ${p.theme}: ${pg.items.filter(i => i.correct).length}/6問（復習${sp[0]}/${sp[2]}・新テーマ${sp[1]}/${sp[3]}）, ${fmt(pg.ms)}`);
         pg.items.forEach((it, k) => {
           const item = p.items[k];
-          L.push(`- ${'①②③④⑤⑥'[k]} ${plain(item.q)} | ${it.correct ? '正解' : '不正解'} | 答え: ${item.b.map((b, i) => inText(b, it.input[i])).join('／')} | 正答: ${item.b.map(ansText).join('／')} | ${sec(it.ms)}`);
+          L.push(`- ${'①②③④⑤⑥'[k]} ${plain(item.q)} | ${isTheme(p, it.no) ? '新テーマ' : '復習'} | ${it.correct ? '正解' : '不正解（' + (it.why || '答えちがい') + '）'} | 答え: ${item.b.map((b, i) => inText(b, it.input[i])).join('／')} | 正答: ${item.b.map(ansText).join('／')} | ${sec(it.ms)}`);
         });
       });
       L.push('');
@@ -297,5 +319,7 @@ function review() {
     if (confirm('4日間の記録をすべて消します。よろしいですか？（元に戻せません）')) { db = { attempts: [] }; save(); home(); }
   };
 }
+
+document.addEventListener('visibilitychange', () => { if (document.hidden && document.getElementById('next')) pause(); });
 
 home();
